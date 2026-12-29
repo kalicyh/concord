@@ -1,0 +1,351 @@
+name: latest-release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'docs/**'
+      - '.agents/**'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Platform to build and upload to the latest release
+        type: choice
+        default: all
+        options:
+          - all
+          - darwin-arm64
+          - win32-x64
+          - linux-x64
+          - darwin-x64
+          - win32-arm64
+          - linux-arm64
+
+concurrency:
+  group: latest-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.repository != 'concord-net/concord'
+    name: Prepare release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Resolve target matrix
+        id: plan
+        shell: bash
+        env:
+          SELECTED_TARGET: ${{ inputs.target || 'all' }}
+        run: |
+          set -euo pipefail
+          matrix=$(python3 - <<'PY'
+          import json
+          import os
+
+          all_targets = {
+              "darwin-arm64": {
+                  "key": "darwin-arm64",
+                  "os": "macos-latest",
+                  "target": "aarch64-apple-darwin",
+              },
+              "win32-x64": {
+                  "key": "win32-x64",
+                  "os": "windows-latest",
+                  "target": "x86_64-pc-windows-msvc",
+              },
+              "linux-x64": {
+                  "key": "linux-x64",
+                  "os": "ubuntu-24.04",
+                  "target": "x86_64-unknown-linux-gnu",
+              },
+              "darwin-x64": {
+                  "key": "darwin-x64",
+                  "os": "macos-latest",
+                  "host": "aarch64-apple-darwin",
+                  "target": "x86_64-apple-darwin",
+              },
+              "win32-arm64": {
+                  "key": "win32-arm64",
+                  "os": "windows-11-arm",
+                  "target": "aarch64-pc-windows-msvc",
+              },
+              "linux-arm64": {
+                  "key": "linux-arm64",
+                  "os": "ubuntu-24.04-arm",
+                  "target": "aarch64-unknown-linux-gnu",
+              },
+          }
+          selected = os.environ.get("SELECTED_TARGET", "all")
+          keys = ["darwin-arm64", "win32-x64", "linux-x64"] if selected == "all" else [selected]
+          print(json.dumps({"include": [all_targets[k] for k in keys]}))
+          PY
+          )
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure rolling latest tag and release exist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git tag -f latest "$GITHUB_SHA"
+          git push origin --force refs/tags/latest
+
+          short_sha="${GITHUB_SHA:0:8}"
+          if ! gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create latest \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Concord latest (${short_sha})" \
+              --notes "Rolling desktop builds from \`${GITHUB_REPOSITORY}@${short_sha}\`. Platform archives upload independently as each job completes." \
+              --latest
+          fi
+
+  build:
+    if: github.repository != 'concord-net/concord'
+    needs: [prepare]
+    name: Build & Publish (${{ matrix.key }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+      TARGET_KEY: ${{ matrix.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        shell: bash
+        run: rustc -vV
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: latest-release-${{ matrix.target }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: ./.github/actions/ca-bundle
+
+      - name: Install NASM
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: choco install nasm --no-progress -y
+
+      - name: Build native release on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        run: |
+          if ((rustc -vV) -cnotcontains "host: $env:TARGET") { throw "Unexpected Rust host" }
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          if ($arch -eq 'arm64') {
+            $env:Path = "$env:LIBCLANG_PATH;$env:Path"
+            $tools = 'clang-cl', 'ninja'
+          } else {
+            $env:Path = "C:\Program Files\NASM;$env:Path"
+            $tools = @('nasm')
+          }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" $arch && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -LiteralPath "Env:$($Matches[1])" -Value $Matches[2] }
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $link = (Get-Command link.exe).Source
+          if ((Split-Path $link) -ne (Split-Path (Get-Command cl.exe).Source)) { throw "Unexpected linker: $link" }
+          Get-Command ($tools + 'link.exe' + 'cl.exe' + 'cargo' + 'rustc') | Select-Object -ExpandProperty Source
+          cargo run --locked -p xtask -- dist --target "$env:TARGET" --out dist
+
+      - name: Build release on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          RUST_HOST: ${{ matrix.host || matrix.target }}
+        run: |
+          rustc -vV | tr -d '\r' | grep -Fx "host: $RUST_HOST"
+          cargo run --locked -p xtask -- dist --target "$TARGET" --out dist
+
+      - name: Package and upload target to latest release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            py=python
+            ext="zip"
+          else
+            py=python3
+            ext="tar.gz"
+          fi
+          core=$(jq -er '.core.file' dist/dist.json | tr -d '\r')
+          members=("$core" dist.json LICENSE THIRD_PARTY_NOTICES.md)
+          cp LICENSE THIRD_PARTY_NOTICES.md dist/
+          mkdir -p archives
+          archive_name="concord-latest-${TARGET}.${ext}"
+          (
+            cd dist
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              "$py" -m zipfile -c "../archives/${archive_name}" "${members[@]}"
+            else
+              COPYFILE_DISABLE=1 tar -czf "../archives/${archive_name}" "${members[@]}"
+            fi
+          )
+          "$py" - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          target = os.environ["TARGET"]
+          target_key = os.environ["TARGET_KEY"]
+          ext = "zip" if os.environ["RUNNER_OS"] == "Windows" else "tar.gz"
+          archive_name = f"concord-latest-{target}.{ext}"
+          archive_path = Path("archives") / archive_name
+          dist = json.loads(Path("dist/dist.json").read_text(encoding="utf-8"))
+          archive_hash = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+          (Path("archives") / f"{archive_name}.sha256").write_text(
+              f"{archive_hash}  {archive_name}\n", encoding="utf-8"
+          )
+          manifest = {
+              "schema": 1,
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "tag": "latest",
+              "commit": os.environ["GITHUB_SHA"],
+              "version": dist["version"],
+              "target": target_key,
+              "asset": {
+                  "name": archive_name,
+                  "sha256": archive_hash,
+                  "binarySha256": dist["core"]["sha256"],
+              },
+          }
+          (Path("archives") / f"concord-manifest-{target_key}.json").write_text(
+              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+
+          # Upload archive first, then checksum and per-target manifest so readers never see a half-updated pin.
+          gh release upload latest "archives/${archive_name}" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload latest \
+            "archives/${archive_name}.sha256" \
+            "archives/concord-manifest-${TARGET_KEY}.json" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
+  index:
+    if: always() && !cancelled() && github.repository != 'concord-net/concord' && needs.prepare.result == 'success'
+    needs: [prepare, build]
+    name: Update combined manifest and release notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Merge per-target manifests and update release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d "${RUNNER_TEMP}/index.XXXXXX")
+          trap 'rm -rf "$stage"' EXIT
+
+          gh release download latest \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir "$stage" \
+            --pattern 'concord-manifest-*.json' || true
+
+          python3 - "$stage" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          stage = Path(sys.argv[1])
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["GITHUB_SHA"]
+
+          targets = {}
+          checksum_lines = []
+          target_rows = []
+          version = None
+
+          for path in sorted(stage.glob("concord-manifest-*.json")):
+              data = json.loads(path.read_text(encoding="utf-8"))
+              key = data.get("target")
+              asset = data.get("asset")
+              if data.get("schema") != 1 or not key or not asset:
+                  continue
+              targets[key] = asset
+              version = data.get("version") or version
+              checksum_lines.append(f"{asset['sha256']}  {asset['name']}")
+              commit_short = str(data.get("commit", ""))[:8]
+              target_rows.append(f"- `{key}`: `{asset['name']}` (`{commit_short}`)")
+
+          if not targets:
+              raise SystemExit("No per-target manifests found on latest release")
+
+          checksum_lines.sort()
+          (stage / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+          combined = {
+              "schema": 1,
+              "repository": repo,
+              "tag": "latest",
+              "commit": sha,
+              "version": version or "0.1.1",
+              "targets": targets,
+          }
+          (stage / "concord-manifest.json").write_text(
+              json.dumps(combined, indent=2) + "\n", encoding="utf-8"
+          )
+
+          short_sha = sha[:8]
+          notes = [
+              f"Rolling desktop builds from `{repo}@{short_sha}`.",
+              "",
+              f"- Latest commit: `{sha}`",
+              "- Per-target manifests: `concord-manifest-<target>.json` (published immediately as each platform finishes)",
+              "- Combined index: `concord-manifest.json` and `SHA256SUMS`",
+              "",
+              "### Targets",
+              *target_rows,
+          ]
+          (stage / "notes.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
+          PY
+
+          gh release upload latest \
+            "${stage}/SHA256SUMS" \
+            "${stage}/concord-manifest.json" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
+          short_sha="${GITHUB_SHA:0:8}"
+          gh release edit latest \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Concord latest (${short_sha})" \
+            --notes-file "${stage}/notes.md" \
+            --prerelease=false \
+            --latest
