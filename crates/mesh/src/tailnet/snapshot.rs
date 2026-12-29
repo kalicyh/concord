@@ -74,9 +74,11 @@ impl Tailnet {
     ) -> Option<SuffixWrite> {
         let state = super::state(&digest);
         let claims = self.claims(&digest, links);
-        for LeftOut { route, link } in self.newly_left_out(&claims) {
+        for left in self.newly_left_out(&claims) {
             tracing::warn!(
-                "[Tailscale] the route {route} is left out: it overlaps this device's own network {link}"
+                "[Tailscale] the route {} is left out: it overlaps this device's own network {}",
+                left.label(),
+                left.link,
             );
         }
         let persist = match state {
@@ -106,13 +108,9 @@ impl Tailnet {
     /// The routes `claims` leaves out that the last digest did not, which are the ones to
     /// report: a route stays reported for as long as it stays out.
     fn newly_left_out(&mut self, claims: &Claims) -> Vec<LeftOut> {
-        let known = |left: &&LeftOut| !self.warned.contains(&left.route);
+        let known = |left: &&LeftOut| !self.warned.contains(&left.label());
         let new: Vec<LeftOut> = claims.left_out().iter().filter(known).cloned().collect();
-        self.warned = claims
-            .left_out()
-            .iter()
-            .map(|left| left.route.clone())
-            .collect();
+        self.warned = claims.left_out().iter().map(LeftOut::label).collect();
         new
     }
 
@@ -135,9 +133,11 @@ impl Tailnet {
             return;
         }
         let claims = self.claims(&current.digest, links);
-        for LeftOut { route, link } in self.newly_left_out(&claims) {
+        for left in self.newly_left_out(&claims) {
             tracing::warn!(
-                "[Tailscale] the route {route} is left out: it overlaps this device's own network {link}"
+                "[Tailscale] the route {} is left out: it overlaps this device's own network {}",
+                left.label(),
+                left.link,
             );
         }
         self.snapshot = Arc::new(Snapshot {
@@ -344,5 +344,18 @@ mod tests {
         assert_eq!(claims.name("a.old.example"), NameClaim::No);
         assert_eq!(claims.name("a.new.example"), NameClaim::Yes);
         assert_eq!(claims.addr(new_subnet), None);
+        assert_eq!(
+            slot.view().snapshot.claims.left_out(),
+            [LeftOut {
+                route: "10.2.0.0/16".into(),
+                peer_id: "b".into(),
+                peer_name: "router".into(),
+                link: "10.2.0.5/16".into(),
+            }]
+        );
+        slot.apply(SlotEvent::RefreshLinks {
+            links: &[("10.9.0.5".parse().unwrap(), 16)],
+        });
+        assert!(slot.view().snapshot.claims.left_out().is_empty());
     }
 }

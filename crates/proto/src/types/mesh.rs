@@ -81,6 +81,13 @@ dto! {
         pub tx: u64,
     }
 
+    pub struct MeshSkippedRoute {
+        pub route: String,
+        pub peer_id: String,
+        pub peer_name: String,
+        pub local_link: String,
+    }
+
     pub struct MeshStatus {
         pub network: MeshNetwork,
         pub state: MeshState,
@@ -94,6 +101,8 @@ dto! {
         /// The `id` of the exit node in use, empty for none.
         pub exit_node: String,
         pub peers: Vec<MeshPeer>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub skipped_routes: Vec<MeshSkippedRoute>,
     }
 
     pub struct MeshPingParams {

@@ -5565,6 +5565,12 @@
           "items": {
             "$ref": "#/$defs/MeshPeer"
           }
+        },
+        "skippedRoutes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MeshSkippedRoute"
+          }
         }
       },
       "required": [
@@ -5742,6 +5748,29 @@
         "routes",
         "rx",
         "tx"
+      ]
+    },
+    "MeshSkippedRoute": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "type": "string"
+        },
+        "peerId": {
+          "type": "string"
+        },
+        "peerName": {
+          "type": "string"
+        },
+        "localLink": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "route",
+        "peerId",
+        "peerName",
+        "localLink"
       ]
     },
     "MeshWatchParams": {

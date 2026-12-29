@@ -66,7 +66,8 @@ pub use claims::{
 };
 #[cfg(feature = "io")]
 pub use control::{
-    CONTROL_TIMEOUT, MeshControl, MeshLogin, MeshPath, MeshPeer, MeshPing, MeshState, MeshStatus,
+    CONTROL_TIMEOUT, MeshControl, MeshLogin, MeshPath, MeshPeer, MeshPing, MeshSkippedRoute,
+    MeshState, MeshStatus,
 };
 
 /// A file a network keeps what it remembers in. The engine gives one that reads and replaces
@@ -291,6 +292,14 @@ mod control {
     }
 
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct MeshSkippedRoute {
+        pub route: String,
+        pub peer_id: String,
+        pub peer_name: String,
+        pub local_link: String,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct MeshStatus {
         pub state: MeshState,
         pub login: MeshLogin,
@@ -299,6 +308,7 @@ mod control {
         pub own: Option<MeshPeer>,
         pub exit_node: String,
         pub peers: Vec<MeshPeer>,
+        pub skipped_routes: Vec<MeshSkippedRoute>,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]

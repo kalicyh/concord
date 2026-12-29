@@ -1,6 +1,7 @@
 use concord_common::mesh;
 use concord_proto::types::{
-    MeshLogin, MeshNetwork, MeshPath, MeshPeer, MeshPingResult, MeshState, MeshStatus,
+    MeshLogin, MeshNetwork, MeshPath, MeshPeer, MeshPingResult, MeshSkippedRoute, MeshState,
+    MeshStatus,
 };
 
 fn peer(peer: mesh::MeshPeer) -> MeshPeer {
@@ -17,6 +18,15 @@ fn peer(peer: mesh::MeshPeer) -> MeshPeer {
         routes: peer.routes,
         rx: peer.rx,
         tx: peer.tx,
+    }
+}
+
+fn skipped_route(route: mesh::MeshSkippedRoute) -> MeshSkippedRoute {
+    MeshSkippedRoute {
+        route: route.route,
+        peer_id: route.peer_id,
+        peer_name: route.peer_name,
+        local_link: route.local_link,
     }
 }
 
@@ -42,6 +52,11 @@ pub fn mesh_status(network: MeshNetwork, status: mesh::MeshStatus) -> MeshStatus
         own: status.own.map(peer),
         exit_node: status.exit_node,
         peers: status.peers.into_iter().map(peer).collect(),
+        skipped_routes: status
+            .skipped_routes
+            .into_iter()
+            .map(skipped_route)
+            .collect(),
     }
 }
 

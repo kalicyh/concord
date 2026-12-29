@@ -1,6 +1,6 @@
 //! The tailnet's status as a host reads it.
 
-use concord_common::mesh::{MeshLogin, MeshPeer, MeshState, MeshStatus};
+use concord_common::mesh::{MeshLogin, MeshPeer, MeshSkippedRoute, MeshState, MeshStatus};
 use concord_tailscale::{Digest, DigestPeer, Traffic};
 use time::OffsetDateTime;
 
@@ -48,20 +48,36 @@ fn status(digest: &Digest, login: Option<&MeshLogin>) -> MeshStatus {
         own: digest.own.as_ref().map(peer),
         exit_node: digest.exit_node.clone(),
         peers: digest.peers.iter().map(peer).collect(),
+        skipped_routes: Vec::new(),
     }
 }
 
 impl PublishedView {
     pub(crate) fn mesh_status(&self) -> MeshStatus {
-        match &self.status {
-            ViewStatus::Simple(state, error) => MeshStatus {
-                state: *state,
-                error: error.clone(),
-                ..Default::default()
-            },
+        let mut status = match &self.status {
+            ViewStatus::Simple(state, error) => {
+                return MeshStatus {
+                    state: *state,
+                    error: error.clone(),
+                    ..Default::default()
+                };
+            }
             ViewStatus::Digest => status(&self.snapshot.digest, None),
             ViewStatus::Login(login) => status(&self.snapshot.digest, Some(login)),
-        }
+        };
+        status.skipped_routes = self
+            .snapshot
+            .claims
+            .left_out()
+            .iter()
+            .map(|left| MeshSkippedRoute {
+                route: left.route.clone(),
+                peer_id: left.peer_id.clone(),
+                peer_name: left.peer_name.clone(),
+                local_link: left.link.clone(),
+            })
+            .collect();
+        status
     }
 
     pub(crate) fn is_controllable(&self) -> bool {

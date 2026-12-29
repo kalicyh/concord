@@ -38,7 +38,8 @@ const SERVICE_ADDRS: [IpAddr; 2] = [IpAddr::V4(SERVICE_V4), IpAddr::V6(SERVICE_V
 enum Denied {
     Outside,
     Service,
-    Unrouted,
+    Overlapped,
+    Withdrawn,
     Refused,
 }
 
@@ -47,9 +48,10 @@ impl Denied {
         let why = match self {
             Self::Refused => "is refused during mesh handover",
             Self::Outside => "is outside the tailnet and no exit node is in use",
-            Self::Unrouted => {
-                "is in a tailnet subnet route that was withdrawn or overlaps this device's network"
+            Self::Overlapped => {
+                "is in a tailnet subnet route overlapping this device's local network; remove explicit TAILSCALE rules to route it directly"
             }
+            Self::Withdrawn => "is in a tailnet subnet route that was withdrawn",
             Self::Service => "is Tailscale's service address, which Concord does not serve",
         };
         Refused::error(
@@ -75,7 +77,8 @@ fn judge(view: &PublishedView, ip: IpAddr, exit: bool) -> Result<Admit, Denied> 
         AddrVerdict::NotMine if exit && !view.snapshot.digest.exit_node.is_empty() => {
             Ok(Admit::Exit)
         }
-        AddrVerdict::NotMine if view.snapshot.claims.offered(ip) => Err(Denied::Unrouted),
+        AddrVerdict::NotMine if view.snapshot.claims.overlapped(ip) => Err(Denied::Overlapped),
+        AddrVerdict::NotMine if view.snapshot.claims.offered(ip) => Err(Denied::Withdrawn),
         AddrVerdict::NotMine => Err(Denied::Outside),
     }
 }
@@ -3570,6 +3573,77 @@ mod tests {
 
         drop(stream);
         v1.request_stop();
+        stop.cancel();
+        attempt.node.revoke();
+    }
+
+    #[tokio::test]
+    async fn overlapped_and_withdrawn_subnet_routes_report_distinct_reasons() {
+        let tasks = Tasks::current(Default::default(), Default::default());
+        let slot = TailnetSlot::new_for_unit(Tailnet::ephemeral());
+        let (attempt, node_tasks) = Attempt::new(1, &tasks);
+        attempt.node.launch(|| TestNode::idle().ready()).unwrap();
+        assert!(matches!(
+            slot.apply(SlotEvent::Start(StartRequest {
+                attempt: attempt.clone(),
+                gen_env: GenerationEnv::new(test_env(), SockOpts::default()),
+                lease: StartLease::Current,
+            })),
+            ApplyResult::Started { generation: 1 }
+        ));
+        let stop = CancellationToken::new();
+        let tunnel = wire_tunnel_for_attempt(&slot, &attempt, &node_tasks, &stop);
+        assert!(matches!(
+            slot.apply(SlotEvent::Tunnel {
+                generation: 1,
+                target_ver: 0,
+                update: TunnelUpdate::Ready(tunnel.clone()),
+            }),
+            ApplyResult::Applied
+        ));
+        let with_route = r#"{"state":"Running","self":{"id":"s","addrs":["100.64.0.1"]},"peers":[{"id":"r","name":"router","addrs":["100.64.0.2"],"routes":["192.168.9.0/24"]}]}"#;
+        assert!(matches!(
+            slot.apply(SlotEvent::Digest {
+                generation: 1,
+                digest: digest(with_route),
+                links: &[("192.168.9.101".parse().unwrap(), 24)],
+            }),
+            ApplyResult::Applied
+        ));
+        let env = test_env();
+        let cx = DialCx::new(&env, Initiator::Direct, None);
+        let outbound = TailscaleOutbound {
+            slot: slot.clone(),
+            dialer_proxy: None,
+            platform: test_platform(),
+            info: test_outbound_info(),
+        };
+        let dst = Address::Socket("192.168.9.111:443".parse().unwrap());
+        let overlapped = outbound.connect(&cx, &dst).await.map(drop).unwrap_err();
+        assert_eq!(overlapped.kind(), io::ErrorKind::AddrNotAvailable);
+        assert!(
+            overlapped
+                .to_string()
+                .contains("overlapping this device's local network"),
+            "{overlapped}"
+        );
+
+        let withdrawn_json = r#"{"state":"Running","self":{"id":"s","addrs":["100.64.0.1"]},"peers":[{"id":"r","name":"router","addrs":["100.64.0.2"]}]}"#;
+        assert!(matches!(
+            slot.apply(SlotEvent::Digest {
+                generation: 1,
+                digest: digest(withdrawn_json),
+                links: &[("192.168.1.101".parse().unwrap(), 24)],
+            }),
+            ApplyResult::Applied
+        ));
+        let withdrawn = outbound.connect(&cx, &dst).await.map(drop).unwrap_err();
+        assert_eq!(withdrawn.kind(), io::ErrorKind::AddrNotAvailable);
+        assert!(
+            withdrawn.to_string().contains("that was withdrawn"),
+            "{withdrawn}"
+        );
+        tunnel.request_stop();
         stop.cancel();
         attempt.node.revoke();
     }

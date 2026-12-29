@@ -164,6 +164,12 @@ mod tests {
                     tx: 9,
                     ..Default::default()
                 }],
+                skipped_routes: vec![core::MeshSkippedRoute {
+                    route: "192.168.9.0/24".into(),
+                    peer_id: "b".into(),
+                    peer_name: "router".into(),
+                    local_link: "192.168.9.101/24".into(),
+                }],
                 ..Default::default()
             };
             self.changes.send_modify(|version| *version += 1);
@@ -267,6 +273,15 @@ mod tests {
         assert_eq!(next.peers.len(), 1);
         assert_eq!(next.peers[0].last_seen, 1_796_212_800_000);
         assert_eq!((next.peers[0].rx, next.peers[0].tx), (7, 9));
+        assert_eq!(
+            next.skipped_routes,
+            [MeshSkippedRoute {
+                route: "192.168.9.0/24".into(),
+                peer_id: "b".into(),
+                peer_name: "router".into(),
+                local_link: "192.168.9.101/24".into(),
+            }]
+        );
 
         tailnet.bump_without_change();
         assert!(

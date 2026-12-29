@@ -28,6 +28,7 @@ pub struct Claims {
     own: Vec<IpAddr>,
     routes: Vec<Route>,
     left_out: Vec<LeftOut>,
+    left_out_nets: Vec<(IpAddr, u8)>,
     links: Vec<(IpAddr, u8)>,
     offered: HashSet<(IpAddr, u8)>,
 }
@@ -37,7 +38,15 @@ pub struct Claims {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeftOut {
     pub route: String,
+    pub peer_id: String,
+    pub peer_name: String,
     pub link: String,
+}
+
+impl LeftOut {
+    pub(crate) fn label(&self) -> String {
+        format!("{} of {}", self.route, self.peer_name)
+    }
 }
 
 #[derive(Debug)]
@@ -123,6 +132,7 @@ impl Claims {
             .filter(|(addr, bits)| *bits > 0 && !own_addrs.contains(addr));
         let links: Vec<(IpAddr, u8)> = links.collect();
         let mut left_out = Vec::new();
+        let mut left_out_nets = Vec::new();
         let mut peers = HashMap::new();
         let mut routes = Vec::new();
         let mut offered = HashSet::new();
@@ -146,10 +156,15 @@ impl Claims {
                     .iter()
                     .find(|(addr, bits)| route.overlaps(*addr, *bits));
                 match link {
-                    Some((addr, bits)) => left_out.push(LeftOut {
-                        route: format!("{text} of {name}"),
-                        link: format!("{addr}/{bits}"),
-                    }),
+                    Some((addr, bits)) => {
+                        left_out.push(LeftOut {
+                            route: text.clone(),
+                            peer_id: peer.id.clone(),
+                            peer_name: name.to_string(),
+                            link: format!("{addr}/{bits}"),
+                        });
+                        left_out_nets.push((net, route.bits));
+                    }
                     None => routes.push(route),
                 }
             }
@@ -165,6 +180,7 @@ impl Claims {
             own: own_addrs,
             routes,
             left_out,
+            left_out_nets,
             links,
             offered,
         }
@@ -172,6 +188,12 @@ impl Claims {
 
     pub(crate) fn remember_offered(&mut self, earlier: &Claims) {
         self.offered.extend(&earlier.offered);
+    }
+
+    pub(crate) fn overlapped(&self, ip: IpAddr) -> bool {
+        let ip = unmap(ip);
+        let holds = |(net, bits): &(IpAddr, u8)| same_net(*net, ip, *bits);
+        self.left_out_nets.iter().any(holds)
     }
 
     pub(crate) fn offered(&self, ip: IpAddr) -> bool {
@@ -424,7 +446,11 @@ mod tests {
         assert_eq!(claims.addr(ip("192.168.1.7")), None);
         assert_eq!(owner(&claims, "10.1.9.9"), Some("10.1.0.0/16"));
         assert_eq!(claims.left_out().len(), 1, "{:?}", claims.left_out());
-        assert_eq!(claims.left_out()[0].route, "192.168.1.0/24 of router");
+        assert_eq!(claims.left_out()[0].route, "192.168.1.0/24");
+        assert_eq!(claims.left_out()[0].peer_id, "b");
+        assert_eq!(claims.left_out()[0].peer_name, "router");
+        assert!(claims.overlapped(ip("192.168.1.7")));
+        assert!(!claims.overlapped(ip("10.1.9.9")));
 
         let mut narrower = sample();
         narrower.peers[1].routes = vec!["192.168.1.128/25".into(), "fd00:1:0:0:8000::/65".into()];

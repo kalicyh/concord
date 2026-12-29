@@ -599,7 +599,7 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   theirs again at their next start. An `ephemeral` node forgets this with the rest of its state. Hosts observe node
   state, the login (`login.state`: `idle`, `fetching`, `ready` with `url`, or `failed` with `error`; it replaces
   `loginUrl`),
-  peers and traffic counters through `mesh.status` and `mesh.watch` (reporting `stopped` when disabled; this replaces
+  peers, skipped overlapping subnet routes (`skippedRoutes`) and traffic counters through `mesh.status` and `mesh.watch` (reporting `stopped` when disabled; this replaces
   the removed `nodeLogin` event on `events.watch`, so hosts migrate from `events.watch`/`nodeLogin` to `mesh.watch`
   and `mesh.status`; traffic counters are sampled when status is read, a later read returns the sample, and a new
   sample alone does not publish a `mesh.watch` event), and steer the running node with `mesh.login`, `mesh.logout` and `mesh.ping`. Reloading a profile with unchanged
