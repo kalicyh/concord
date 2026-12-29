@@ -622,6 +622,57 @@ async fn hosts_win_over_upstreams_and_literals_are_not_asked() {
 }
 
 #[tokio::test]
+async fn hosts_domain_aliases_expand_in_direct_and_cached_lookups() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let record = Arc::clone(&seen);
+    let handler: Handler = Arc::new(move |req| {
+        let query = req.queries.first()?;
+        let name = query.name.to_ascii();
+        concord_common::sync::lock(&record).push(name.clone());
+        let mut resp = crate::msg::empty_answer(req);
+        if query.query_type == RecordType::A && name == "target.apt-agent.test." {
+            resp.answers.push(crate::msg::a_record(
+                &query.name,
+                60,
+                Ipv4Addr::new(93, 184, 0, 42),
+            ));
+        }
+        Some(resp)
+    });
+    let server = serve_udp(handler, Duration::ZERO).await;
+    let hosts = HostsConfig {
+        entries: vec![
+            HostEntry {
+                domain: "*.aws-agent.test".into(),
+                value: ConfigHostValue::Domain("mid.test".into()),
+            },
+            HostEntry {
+                domain: "mid.test".into(),
+                value: ConfigHostValue::Domain("target.apt-agent.test".into()),
+            },
+        ],
+    };
+    let mut cfg = config(&[server.udp_url()]);
+    cfg.proxy_server_nameserver = vec![up(&server.udp_url())];
+    let (resolver, _) = build_with_hosts(&cfg, &hosts);
+    let found = resolver
+        .lookup("hk1.aws-agent.test", IpVersion::Ipv4, Initiator::Proxy)
+        .await
+        .unwrap();
+    assert_eq!(found.v4, [ip("93.184.0.42")]);
+    assert_eq!(
+        *concord_common::sync::lock(&seen),
+        ["target.apt-agent.test."]
+    );
+    let cached = resolver
+        .cached("hk1.aws-agent.test", IpVersion::Ipv4, Initiator::Proxy)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.v4, [ip("93.184.0.42")]);
+    assert_eq!(server.hits(), 1);
+}
+
+#[tokio::test]
 async fn a_served_hosts_alias_is_faked_and_mapped_under_its_target() {
     let server = serve_udp(answer_with(Ipv4Addr::new(93, 184, 0, 7)), Duration::ZERO).await;
     let hosts = HostsConfig {

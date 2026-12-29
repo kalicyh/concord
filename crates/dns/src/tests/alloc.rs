@@ -289,9 +289,9 @@ fn fit_udp_truncates_large_answer_in_one_pass() {
 #[test]
 fn a_system_hosts_miss_does_not_allocate() {
     let hosts = Hosts::from_config(&HostsConfig::default(), true).unwrap();
-    hosts.lookup("warm.invalid").ips();
+    hosts.resolve("warm.invalid");
     start();
-    let found = hosts.lookup("nothing.invalid").ips();
+    let found = hosts.resolve("nothing.invalid");
     let (allocs, bytes) = stop();
     assert!(found.is_none());
     assert_eq!(allocs, 0, "{bytes} bytes counted");
@@ -514,7 +514,10 @@ fn a_configured_address_only_allocates_the_returned_ips() {
     }];
     let hosts = Hosts::from_config(&HostsConfig { entries }, false).unwrap();
     start();
-    let found = hosts.lookup("A.example.test").ips();
+    let found = match hosts.resolve("A.example.test") {
+        Some(crate::hosts::Hosted::Ips(ips)) => Some(ips.into_owned()),
+        _ => None,
+    };
     let (allocs, _) = stop();
     assert_eq!(found, Some(ips));
     assert_eq!(allocs, 1);

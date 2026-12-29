@@ -271,13 +271,6 @@ impl<'h> HostLookup<'h, '_> {
         }
         Hosted::Alias(target)
     }
-
-    pub(crate) fn ips(&self) -> Option<Vec<IpAddr>> {
-        match self.resolve()? {
-            Hosted::Ips(ips) => Some(ips.into_owned()),
-            Hosted::Alias(_) => None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -285,6 +278,13 @@ mod tests {
     use concord_config::hosts::HostEntry;
 
     use super::*;
+
+    fn host_ips(hosts: &Hosts, domain: &str) -> Option<Vec<IpAddr>> {
+        match hosts.resolve(domain)? {
+            Hosted::Ips(ips) => Some(ips.into_owned()),
+            Hosted::Alias(_) => None,
+        }
+    }
 
     #[tokio::test]
     async fn a_script_returning_resolve_keeps_system_hosts_for_both_entry_points() {
@@ -342,7 +342,7 @@ mod tests {
         let expected = lan_addrs();
         assert!(expected.iter().all(|ip| !ip.is_loopback()));
         match Hosts::from_config(&config, false) {
-            Ok(hosts) => assert_eq!(hosts.lookup("router.lan").ips().unwrap(), expected),
+            Ok(hosts) => assert_eq!(host_ips(&hosts, "router.lan").unwrap(), expected),
             Err(err) => assert!(expected.is_empty(), "{err}"),
         }
     }
@@ -355,7 +355,7 @@ mod tests {
             hosts.resolve("c.example"),
             Some(Hosted::Ips(Cow::Borrowed(&ips)))
         );
-        assert_eq!(hosts.lookup("A.EXAMPLE").ips().unwrap().len(), 1);
+        assert_eq!(host_ips(&hosts, "A.EXAMPLE").unwrap().len(), 1);
     }
 
     #[test]
@@ -368,9 +368,9 @@ mod tests {
     #[test]
     fn wildcards_and_misses() {
         let hosts = hosts();
-        assert_eq!(hosts.lookup("x.y.wild.example").ips().unwrap().len(), 2);
+        assert_eq!(host_ips(&hosts, "x.y.wild.example").unwrap().len(), 2);
         assert_eq!(hosts.resolve("nothing.example"), None);
-        assert!(hosts.lookup("c.example.org").ips().is_none());
+        assert!(host_ips(&hosts, "c.example.org").is_none());
     }
 
     fn recheck(system: &SystemHosts) -> Vec<IpAddr> {
@@ -501,7 +501,7 @@ mod tests {
         }));
         let hosts = Hosts::from_config(&HostsConfig { entries }, false).unwrap();
         assert_eq!(
-            hosts.lookup("h80.example").ips(),
+            host_ips(&hosts, "h80.example"),
             Some(vec!["1.2.3.4".parse().unwrap()])
         );
 
@@ -513,7 +513,7 @@ mod tests {
             })
             .collect();
         let cyclic = Hosts::from_config(&HostsConfig { entries }, false).unwrap();
-        assert_eq!(cyclic.lookup("a.example").ips(), None);
+        assert_eq!(host_ips(&cyclic, "a.example"), None);
     }
 
     #[test]
@@ -535,7 +535,7 @@ mod tests {
             hosts.resolve("alias.example"),
             Some(Hosted::Alias("scripted.example"))
         );
-        assert_eq!(hosts.lookup("alias.example").ips(), None);
+        assert_eq!(host_ips(&hosts, "alias.example"), None);
         assert_eq!(
             hosts.lookup("scripted.example").script().map(AsRef::as_ref),
             Some("custom-dns")

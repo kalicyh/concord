@@ -290,12 +290,10 @@ no boolean does not match and is logged. A rule naming no declared script loads 
 never matches, a module's is left out with the reason, and a rule set leaves out its `SCRIPT` lines. Scripts run only
 while `mitm` is enabled, and the core's own connections, a script's requests among them, are not asked about.
 
-A `hosts` entry that maps a name to another name, such as `a.example: b.example`, applies to the apps' connections
-and, with `dns.use-hosts`, to the queries the DNS listener answers. For a node's `server` it applies only when the
-entries lead to an address, as in mihomo: when `b.example` has to be looked up in DNS, a node with `server: a.example`
-looks up `a.example` instead. Either map `a.example` to an address, or write `server: b.example` in the node; then
-also set to `a.example` what the node left to follow `server`: its TLS server name, and the `Host` header of a
-transport such as `ws` or `http`.
+A `hosts` entry that maps a name to another name, such as `a.example: b.example`, applies to apps' connections,
+direct DNS lookups (including a node's `server` resolved via `proxy-server-nameserver` or `nameserver`), and, with
+`dns.use-hosts`, to the queries the DNS listener answers. Multi-hop alias chains are followed with cycle protection,
+and when the final target needs DNS resolution, the lookup queries and caches under that target name.
 
 A `hosts` entry `script:<name>`, or a module's `[Host]` line `<domain> = script:<name>`, hands the name to the
 `dns` script declared as `<name> = type=dns,script-path=…`, as Surge's `[Host]` does. The script reads `$domain`

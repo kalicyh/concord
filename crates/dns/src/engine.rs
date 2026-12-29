@@ -19,7 +19,7 @@ use crate::client::ClientRef;
 use crate::dialer::UpstreamTunnel;
 use crate::enhance::Enhancer;
 use crate::fakeip::FakeIpPool;
-use crate::hosts::Hosts;
+use crate::hosts::{Hosted, Hosts};
 use crate::msg;
 use crate::resolver::Group;
 use crate::system::SystemServers;
@@ -342,7 +342,12 @@ impl Resolver {
         {
             return Ok(found);
         }
-        if let Some(found) = local(lookup.ips(), host, version)? {
+        let (host, ips) = match lookup.resolve() {
+            Some(Hosted::Ips(ips)) => (host, Some(ips.into_owned())),
+            Some(Hosted::Alias(target)) => (target, None),
+            None => (host, None),
+        };
+        if let Some(found) = local(ips, host, version)? {
             return Ok(found);
         }
         if self.mesh.is_some()
@@ -377,7 +382,12 @@ impl Resolver {
         if !matches!(view, Scope::Inner) && lookup.script().is_some() {
             return None;
         }
-        match local(lookup.ips(), host, version) {
+        let (host, ips) = match lookup.resolve() {
+            Some(Hosted::Ips(ips)) => (host, Some(ips.into_owned())),
+            Some(Hosted::Alias(target)) => (target, None),
+            None => (host, None),
+        };
+        match local(ips, host, version) {
             Ok(None) => {}
             answered => return answered.transpose(),
         }

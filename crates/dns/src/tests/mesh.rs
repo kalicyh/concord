@@ -266,6 +266,10 @@ async fn mesh_self_dns_direct_can_follow_the_main_policy() {
     let target = serve_tcp(answer_with(Ipv4Addr::new(192, 0, 2, 5))).await;
     cfg.use_hosts = true;
     cfg.nameserver = vec![up(&target.tcp_url())];
+    cfg.nameserver_policy.push(PolicyEntry {
+        key: PolicyKey::Domain("target.example".into()),
+        servers: vec![up(&target.tcp_url())],
+    });
     let hosts = HostsConfig {
         entries: vec![HostEntry {
             domain: "direct.example".into(),
