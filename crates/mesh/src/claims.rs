@@ -28,7 +28,6 @@ pub struct Claims {
     own: Vec<IpAddr>,
     routes: Vec<Route>,
     left_out: Vec<LeftOut>,
-    left_out_nets: Vec<(IpAddr, u8)>,
     links: Vec<(IpAddr, u8)>,
     offered: HashSet<(IpAddr, u8)>,
 }
@@ -41,6 +40,7 @@ pub struct LeftOut {
     pub peer_id: String,
     pub peer_name: String,
     pub link: String,
+    net: (IpAddr, u8),
 }
 
 impl LeftOut {
@@ -75,6 +75,16 @@ impl Route {
     fn overlaps(&self, net: IpAddr, bits: u8) -> bool {
         same_net(self.net, net, self.bits.min(bits))
     }
+}
+
+fn networks<'a>(
+    own: &'a [IpAddr],
+    links: &'a [(IpAddr, u8)],
+) -> impl Iterator<Item = (IpAddr, u8)> + Clone + 'a {
+    links
+        .iter()
+        .filter_map(|(addr, bits)| normal(*addr, *bits))
+        .filter(|(addr, bits)| *bits > 0 && !own.contains(addr))
 }
 
 fn canonical(name: &str) -> String {
@@ -126,13 +136,8 @@ impl Claims {
             .iter()
             .flat_map(|own| own.addrs.iter().map(|addr| unmap(*addr)))
             .collect();
-        let links = links
-            .iter()
-            .filter_map(|(addr, bits)| normal(*addr, *bits))
-            .filter(|(addr, bits)| *bits > 0 && !own_addrs.contains(addr));
-        let links: Vec<(IpAddr, u8)> = links.collect();
+        let links: Vec<(IpAddr, u8)> = networks(&own_addrs, links).collect();
         let mut left_out = Vec::new();
-        let mut left_out_nets = Vec::new();
         let mut peers = HashMap::new();
         let mut routes = Vec::new();
         let mut offered = HashSet::new();
@@ -156,15 +161,13 @@ impl Claims {
                     .iter()
                     .find(|(addr, bits)| route.overlaps(*addr, *bits));
                 match link {
-                    Some((addr, bits)) => {
-                        left_out.push(LeftOut {
-                            route: text.clone(),
-                            peer_id: peer.id.clone(),
-                            peer_name: name.to_string(),
-                            link: format!("{addr}/{bits}"),
-                        });
-                        left_out_nets.push((net, route.bits));
-                    }
+                    Some((addr, bits)) => left_out.push(LeftOut {
+                        route: text.clone(),
+                        peer_id: peer.id.clone(),
+                        peer_name: name.to_string(),
+                        link: format!("{addr}/{bits}"),
+                        net: (net, route.bits),
+                    }),
                     None => routes.push(route),
                 }
             }
@@ -180,20 +183,32 @@ impl Claims {
             own: own_addrs,
             routes,
             left_out,
-            left_out_nets,
             links,
             offered,
         }
     }
 
-    pub(crate) fn remember_offered(&mut self, earlier: &Claims) {
-        self.offered.extend(&earlier.offered);
+    pub(crate) fn on_networks_of(&self, links: &[(IpAddr, u8)]) -> bool {
+        let mut now = networks(&self.own, links);
+        let same =
+            |(a, bits): (IpAddr, u8), (b, len): (IpAddr, u8)| bits == len && same_net(a, b, bits);
+        let gone = |held: &(IpAddr, u8)| !now.clone().any(|link| same(link, *held));
+        !self.links.iter().any(gone)
+            && now.all(|link| self.links.iter().any(|held| same(link, *held)))
+    }
+
+    /// Whether the device's own networks decide who has `ip`, which these claims say is `held`.
+    pub(crate) fn hangs_on_links(&self, ip: IpAddr, held: bool) -> bool {
+        (held || !self.left_out.is_empty()) && self.offered(ip)
     }
 
     pub(crate) fn overlapped(&self, ip: IpAddr) -> bool {
-        let ip = unmap(ip);
-        let holds = |(net, bits): &(IpAddr, u8)| same_net(*net, ip, *bits);
-        self.left_out_nets.iter().any(holds)
+        let holds = |left: &LeftOut| same_net(left.net.0, unmap(ip), left.net.1);
+        self.left_out.iter().any(holds)
+    }
+
+    pub(crate) fn remember_offered(&mut self, earlier: &Claims) {
+        self.offered.extend(&earlier.offered);
     }
 
     pub(crate) fn offered(&self, ip: IpAddr) -> bool {

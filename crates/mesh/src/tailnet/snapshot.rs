@@ -127,10 +127,11 @@ impl Tailnet {
         self.snapshot = Arc::default();
     }
 
-    pub(crate) fn refresh_links(&mut self, links: &[(IpAddr, u8)]) {
+    /// Whether the view changed, which it does not while the device is on the same networks.
+    pub(crate) fn refresh_links(&mut self, links: &[(IpAddr, u8)]) -> bool {
         let current = self.snapshot.clone();
-        if current.state() != MeshState::Running {
-            return;
+        if current.state() != MeshState::Running || current.claims.on_networks_of(links) {
+            return false;
         }
         let claims = self.claims(&current.digest, links);
         for left in self.newly_left_out(&claims) {
@@ -145,6 +146,7 @@ impl Tailnet {
             claims,
             settled: true,
         });
+        true
     }
 
     pub(crate) fn snapshot(&self) -> Arc<Snapshot> {
@@ -156,14 +158,14 @@ impl Tailnet {
 mod tests {
     use std::time::Duration;
 
-    use concord_common::mesh::NameClaim;
+    use concord_common::mesh::{MeshClaims, NameClaim};
     use concord_common::sync::lock;
     use serde_json::json;
 
     use super::*;
     use crate::remembered::testing::MemoryFile;
     use crate::slot::{SlotEvent, TailnetSlot};
-    use crate::testing::digest;
+    use crate::testing::{TestPlatform, digest};
 
     fn running() -> Arc<Digest> {
         digest(&running_json().to_string())
@@ -316,7 +318,9 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_links_rebuilds_claims_from_the_latest_digest() {
-        let (slot, generation) = started_slot(None);
+        let platform = Arc::<TestPlatform>::default();
+        let slot = TailnetSlot::new_on(&platform);
+        let generation = slot.start_for_unit();
         for (suffix, route) in [
             ("old.example", "10.1.0.0/16"),
             ("new.example", "10.2.0.0/16"),
@@ -338,24 +342,100 @@ mod tests {
         let claims = slot.scoped_claims();
         let new_subnet = "10.2.0.5".parse().unwrap();
         assert!(claims.addr(new_subnet).is_some());
-        slot.apply(SlotEvent::RefreshLinks {
-            links: &[(new_subnet, 16)],
-        });
+        platform.join(&[(new_subnet, 16)]);
+        slot.link_changed();
         assert_eq!(claims.name("a.old.example"), NameClaim::No);
         assert_eq!(claims.name("a.new.example"), NameClaim::Yes);
         assert_eq!(claims.addr(new_subnet), None);
-        assert_eq!(
-            slot.view().snapshot.claims.left_out(),
-            [LeftOut {
-                route: "10.2.0.0/16".into(),
-                peer_id: "b".into(),
-                peer_name: "router".into(),
-                link: "10.2.0.5/16".into(),
-            }]
-        );
-        slot.apply(SlotEvent::RefreshLinks {
-            links: &[("10.9.0.5".parse().unwrap(), 16)],
-        });
+        let view = slot.view();
+        let left = view.snapshot.claims.left_out();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].route, "10.2.0.0/16");
+        assert_eq!(left[0].peer_id, "b");
+        assert_eq!(left[0].peer_name, "router");
+        assert_eq!(left[0].link, "10.2.0.5/16");
+        platform.join(&[("10.9.0.5".parse().unwrap(), 16)]);
+        slot.link_changed();
         assert!(slot.view().snapshot.claims.left_out().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_view_is_kept_while_the_device_stays_on_the_same_networks() {
+        let (slot, generation) = started_slot(None);
+        let at = |addr: &str, bits| (addr.parse::<IpAddr>().unwrap(), bits);
+        slot.apply(SlotEvent::Digest {
+            generation,
+            digest: digest(
+                r#"{"state": "Running", "self": {"id": "s", "addrs": ["100.64.0.1"]},
+                    "peers": [{"id": "b", "name": "router", "addrs": ["100.64.0.3"], "routes": ["192.168.1.0/24"]}]}"#,
+            ),
+            links: &[at("10.0.0.5", 24), at("fd00::5", 64)],
+        });
+        let before = slot.view();
+        for links in [
+            [at("10.0.0.5", 24), at("fd00::5", 64)],
+            [at("fd00::99", 64), at("10.0.0.7", 24)],
+        ] {
+            slot.apply(SlotEvent::RefreshLinks { links: &links });
+            assert!(Arc::ptr_eq(&before, &slot.view()), "{links:?}");
+        }
+        for (links, left_out) in [
+            (vec![at("192.168.1.5", 24)], 1),
+            (vec![], 0),
+            (vec![at("192.168.1.5", 25)], 1),
+            (vec![at("192.168.2.5", 24)], 0),
+        ] {
+            let before = slot.view();
+            slot.apply(SlotEvent::RefreshLinks { links: &links });
+            assert!(!Arc::ptr_eq(&before, &slot.view()), "{links:?}");
+            assert_eq!(slot.snapshot().claims.left_out().len(), left_out);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subnet_is_judged_by_the_networks_the_device_is_on_without_a_notice() {
+        type Ask = fn(&dyn MeshClaims, IpAddr) -> bool;
+
+        let lan = [("192.168.1.5".parse::<IpAddr>().unwrap(), 24)];
+        let inside: IpAddr = "192.168.1.7".parse().unwrap();
+        let asks: [(&str, Ask); 3] = [
+            ("addr", |claims, ip| claims.addr(ip).is_some()),
+            ("subnet", |claims, ip| claims.subnet(ip).is_some()),
+            ("a name", |claims, ip| {
+                claims.has_subnets() && claims.subnet(ip).is_some()
+            }),
+        ];
+        for (what, held) in asks {
+            let platform = Arc::<TestPlatform>::default();
+            let slot = TailnetSlot::new_on(&platform);
+            let generation = slot.start_for_unit();
+            slot.apply(SlotEvent::Digest {
+                generation,
+                digest: digest(
+                    r#"{"state": "Running", "self": {"id": "s", "addrs": ["100.64.0.1"]},
+                        "peers": [{"id": "b", "name": "router", "addrs": ["100.64.0.3"], "routes": ["192.168.1.0/24"]}]}"#,
+                ),
+                links: &[],
+            });
+            let claims = slot.scoped_claims();
+            assert!(held(&*claims, inside), "{what}, away");
+            platform.join(&lan);
+            assert!(!held(&*claims, inside), "{what}, on the LAN");
+            let at_home = slot.view();
+            assert!(!held(&*claims, inside), "{what}, still there");
+            assert!(Arc::ptr_eq(&at_home, &slot.view()), "{what}");
+
+            let reads = platform.reads();
+            for other in ["192.168.2.7", "203.0.113.9", "100.64.0.3", "100.64.0.1"] {
+                let other = other.parse().unwrap();
+                claims.addr(other);
+                claims.subnet(other);
+                claims.outside(other);
+            }
+            assert_eq!(platform.reads(), reads, "{what}");
+
+            platform.join(&[]);
+            assert!(held(&*claims, inside), "{what}, away again");
+        }
     }
 }

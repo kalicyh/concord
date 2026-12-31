@@ -1,7 +1,7 @@
 use concord_common::mesh;
 use concord_proto::types::{
-    MeshLogin, MeshNetwork, MeshPath, MeshPeer, MeshPingResult, MeshSkippedRoute, MeshState,
-    MeshStatus,
+    MeshLogin, MeshLoginBy, MeshNetwork, MeshPath, MeshPeer, MeshPingResult, MeshSkippedRoute,
+    MeshState, MeshStatus,
 };
 
 fn peer(peer: mesh::MeshPeer) -> MeshPeer {
@@ -27,6 +27,13 @@ fn skipped_route(route: mesh::MeshSkippedRoute) -> MeshSkippedRoute {
         peer_id: route.peer_id,
         peer_name: route.peer_name,
         local_link: route.local_link,
+    }
+}
+
+pub fn mesh_login_by(by: MeshLoginBy) -> mesh::MeshLoginBy {
+    match by {
+        MeshLoginBy::Link => mesh::MeshLoginBy::Link,
+        MeshLoginBy::AuthKey => mesh::MeshLoginBy::AuthKey,
     }
 }
 
